@@ -1,0 +1,23 @@
+# Environment and secrets
+.env
+.env.*
+
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Virtual environments
+venv/
+.venv/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Editor/OS clutter
+.DS_Store
+.idea/
+.vscode/
+
+# Run outputs and downloaded data
+papers/

@@ -1,0 +1,84 @@
+L3 Notebook – Tool-Use Walkthrough (pre-MCP)
+--------------------------------------------
+What this notebook teaches
+- Build two simple tools around arXiv: search_papers and extract_info.
+- Store retrieved paper metadata under papers/<topic>/papers_info.json.
+- Expose the tools to Anthropic’s Messages API so Claude can call them.
+- Run a lightweight chat UI that loops over model outputs and tool calls.
+- Prepare the codebase so the tools can later be wrapped in an MCP server.
+
+Environment and setup
+- Dependencies: anthropic, arxiv, python-dotenv, ipywidgets (plus standard lib).
+- Env file: .env must define ANTHROPIC_API_KEY and ANTHROPIC_MODEL. The loader uses load_dotenv(override=True), so changing .env updates values even in a live kernel (after rerun).
+- Model: whatever you set in ANTHROPIC_MODEL (e.g., claude-3-5-sonnet-latest) is passed directly to the API.
+
+Data layout
+- PAPER_DIR = "papers".
+- Each topic is a folder papers/<topic>, where papers_info.json holds metadata keyed by arXiv short ID.
+- Example paths already present: papers/computers, papers/clustering, papers/fair_clustering, papers/llm.
+
+Tool implementations
+- search_papers(topic: str, max_results: int = 5) -> List[str]
+  - Uses arxiv.Client + arxiv.Search(query=topic, max_results, sort_by=Relevance).
+  - Normalizes topic to a folder name, loads/initializes papers_info.json.
+  - Saves per-paper fields: title, authors, summary, pdf_url, published (date string).
+  - Returns list of arXiv short IDs; prints where results were saved.
+  - Side effect: writes/updates papers/<topic>/papers_info.json.
+
+- extract_info(paper_id: str) -> str
+  - Walks every subdirectory of papers/, opens papers_info.json if present.
+  - If paper_id found, returns pretty-printed JSON string for that paper.
+  - If missing or file errors, skips and continues; final fallback text: "There's no saved information related to paper <id>."
+
+Tool exposure to the model
+- tools: list of tool schemas with names, descriptions, JSON input schemas (topic/max_results or paper_id).
+- mapping_tool_function: dict mapping tool name -> function.
+- execute_tool(tool_name, tool_args):
+  - Calls the mapped function with **tool_args.
+  - Normalizes outputs: None -> fallback string; list -> comma-joined; dict -> JSON; otherwise str(result).
+
+Anthropic client configuration
+- After load_dotenv(override=True), code resolves:
+  - ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY") or raise.
+  - ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL") or raise.
+- client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY).
+
+Chat loop (process_query)
+- Seeds messages with user text: [{'role': 'user', 'content': query}].
+- Calls client.messages.create(model=ANTHROPIC_MODEL, tools=tools, messages=messages, max_tokens=2024).
+- Iterates over response content:
+  - text: print and buffer into assistant_content.
+  - tool_use: append to assistant_content, push that as an assistant message, execute the tool locally, then append a user tool_result message [{type: "tool_result", tool_use_id, content: result}]; call the API again with updated messages; restart loop.
+- Stops when a response has only text/no further tool calls; appends any final assistant_content to messages.
+- This ordering (tool_use immediately followed by tool_result) prevents the “tool_use without tool_result” 400 errors.
+
+Inline chat UI
+- render_inline_chat() builds a simple ipywidgets UI:
+  - Text box + Send + Clear buttons, status line, output area.
+  - On send: prints user query, runs process_query inside redirect_stdout to capture prints, echoes captured output.
+  - "quit" stops the loop for that UI.
+- chat_loop alias points to render_inline_chat; the notebook calls chat_loop() to display it inline.
+
+Flow summary (end-to-end)
+1) Set .env values (API key, model). Rerun the env cell (with load_dotenv(override=True)).
+2) Run the tool definition cells (imports, PAPER_DIR, search_papers, extract_info).
+3) Run tool schema + mapping + execute_tool cells.
+4) Run the Anthropic client + process_query cell.
+5) Run the widget cell (render_inline_chat / chat_loop()) to open the UI.
+6) Ask natural questions; the model may call search_papers or extract_info; results are printed and stored under papers/.
+
+Inputs/outputs recap
+- Inputs to tools come from Claude tool_use calls, matching the JSON schemas in tools.
+- Outputs to Claude are strings: search_papers returns comma-joined IDs; extract_info returns JSON string or a not-found message.
+- Persistent outputs: papers/<topic>/papers_info.json files updated by search_papers.
+
+Troubleshooting
+- Missing env vars: raises RuntimeError for API key/model; set them in .env and rerun env cell.
+- Model 404: use a supported model name in ANTHROPIC_MODEL (e.g., claude-3-5-sonnet-latest).
+- Tool-use 400 errors: ensure process_query remains unchanged so every tool_use is immediately followed by its tool_result.
+
+Ready for MCP
+- The current tools are plain Python functions with JSON schemas already defined; next steps to MCP-ify:
+  - Wrap search_papers and extract_info in an MCP server.
+  - Point the chatbot to that server instead of local functions.
+  - Reuse the existing tool schemas as MCP tool definitions.
